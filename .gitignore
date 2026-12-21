@@ -3,3 +3,38 @@ hack.txt
 .vscode
 *.opendb
 *.exe
+
+# --- C/C++ build artifacts ---
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.idb
+*.log
+x64/
+Debug/
+Release/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- VM test scratch / local runtime state ---
+byovd_loader/package/*.sys
+byovd_loader/package/*.cat
+byovd_loader/package/target/*
+!byovd_loader/package/target/.gitkeep
