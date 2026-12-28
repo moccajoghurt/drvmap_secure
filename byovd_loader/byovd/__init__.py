@@ -15,6 +15,7 @@ signing) by abusing Dell's DBUtilDrv2.sys kernel read/write primitive:
 """
 
 from .dbutil import DBUtil, DBUtilError
+from .superfetch import MemoryTranslation, TranslationError
 from .kernel import KernelRW, KernelRWError
 from .dse import dse_patch, dse_restore, DseError
 from .service import service_install, service_start, service_stop, service_uninstall

@@ -1,0 +1,83 @@
+class SUPERFETCH_INFORMATION(ctypes.Structure):
+    _fields_ = [("Version", wt.ULONG), ("Magic", wt.ULONG),
+                ("InfoClass", wt.ULONG), ("Data", c_void_p),
+                ("Length", wt.ULONG)]
+
+
+@dataclass(frozen=True)
+class PfnEntry:
+    va: int | None
+    pfn: int
+    use: int
+    list: int
+    page_directory_base: int
+    unique_process_key: int
+
+
+PF_REQUEST_HEADER = 0xb0
+PF_PFN_ENTRY = 32
+
+
+def enable_profile_privilege() -> None:
+    old = wt.BOOLEAN()
+    status = ntdll.RtlAdjustPrivilege(13, True, False, byref(old))
+    if status < 0:
+        raise OSError(f"SeProfileSingleProcessPrivilege failed: {status & 0xffffffff:#x}")
+
+
+def _superfetch(info_class: int, buf: bytes | bytearray) -> bytearray:
+    request = bytes(buf)
+    src = (ctypes.c_char * len(request)).from_buffer_copy(request)
+    info = SUPERFETCH_INFORMATION(45, 0x6B756843, info_class,
+                                  ctypes.addressof(src), len(request))
+    ret_len = wt.ULONG()
+    raise OSError(f"DEBUG {bytes(request[:16]).hex()} {bytes(info).hex()}")
+    status = ntdll.NtQuerySystemInformation(SystemSuperfetchInformation,
+                                            byref(info), ctypes.sizeof(info), byref(ret_len))
+    if status < 0:
+        raise OSError(f"NtQuerySystemInformation superfetch {info_class} failed: {status & 0xffffffff:#x}")
+    return request
+
+
+def query_memory_ranges(version: int) -> list[tuple[int, int]]:
+    for size in (4096, 65536, 1048576, 8388608):
+        request = bytearray(size)
+        request[:4] = version.to_bytes(4, "little")
+        try:
+            data = _superfetch(SuperfetchMemoryRangesQuery, request)
+            break
+        except OSError:
+            if size == 1048576:
+                raise
+    else:
+        raise OSError("memory range query failed")
+    header = 12 if version == 2 else 8
+    count = int.from_bytes(data[8:12] if version == 2 else data[4:8], "little")
+    if not 0 < count <= (len(data) - header) // 16:
+        raise OSError("invalid PFN range count")
+    return [(int.from_bytes(data[offset:offset + 8], "little"),
+             int.from_bytes(data[offset + 8:offset + 16], "little"))
+            for offset in range(header, header + count * 16, 16)]
+
+
+def query_pfn_range(base: int, count: int) -> list[PfnEntry]:
+    if base < 0 or count <= 0 or count > 1048576:
+        raise ValueError("invalid PFN request range")
+    size = PF_REQUEST_HEADER + count * PF_PFN_ENTRY
+    request = bytearray(size)
+    request[8:16] = count.to_bytes(8, "little")
+    for index in range(count):
+        offset = PF_REQUEST_HEADER + index * PF_PFN_ENTRY
+        request[offset + 8:offset + 16] = (base + index).to_bytes(8, "little")
+    request[:8] = (1).to_bytes(4, "little") + (1).to_bytes(4, "little")
+    request = _superfetch(SuperfetchPfnQuery, bytes(request))
+    entries = []
+    for index in range(count):
+        offset = PF_REQUEST_HEADER + index * PF_PFN_ENTRY
+        value1, value2, pfn, va = [int.from_bytes(request[offset + pos:offset + pos + 8], "little")
+                                  for pos in (0, 8, 16, 24)]
+        if pfn != base + index:
+            raise OSError("PFN reply has changed its request index")
+        entries.append(PfnEntry(va or None, pfn, value1 & 0xf,
+                                (value1 >> 4) & 7, (value1 >> 9) << 12, value1))
+    return entries

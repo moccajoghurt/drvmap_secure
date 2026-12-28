@@ -3,8 +3,9 @@
 Lädt einen **unsignierten Kernel-Treiber** auf Windows 10/11 — auch mit
 aktivierter **Speicherintegrität (HVCI)** und **ohne Test-Signing-Mode** —
 indem er die Kernel-Read/Write-Schwachstelle von Dells
-**DBUtilDrv2.sys** (CVE-2021-21551-Familie) ausnutzt, und entfernt danach
-alle Spuren.
+**DBUtilDrv2.sys** (CVE-2021-21551-Familie) ausnutzt. Die PnP-Entfernung beendet das
+Windows-Gerät, aber DBUtil akzeptiert keinen Service-Stop-Control; sein Modul bleibt
+bis zum Reboot geladen. `dbutil.DBUtil.write()` ist daher noch nicht freigegeben.
 
 ## Warum DBUtilDrv2.sys (Stand: Dezember 2026)
 
@@ -47,6 +48,12 @@ Gegenabgleich mit der aktuellen Microsoft-Blocklist
            (optional) System-/CodeIntegrity-Eventlog, Prefetch
 ```
 
+## Live-Nachweis auf TURBO-VM4 (Build 26300, 2026-12-28)
+
+Das hashgeprüfte Dell-v2.5-Paket erlaubte die Rootdevice-Installation, `CreateFileW(\\\\.\\DBUtil_2_5)` und einen 2-Byte-Read an der `ntoskrnl`-Basis mit dem erwarteten `MZ`-Header. Blizzard war beendet; kein eigener Treiber und kein DSE-Patch beteiligt. Der direkte SCM-Start erzeugt dagegen kein `DBUtil_2_5`-Gerät.
+
+DBUtil akzeptiert den Service-Stop-Control nicht: Nach dem Test liefen das Modul aus dem direkten SCM-Versuch und das PnP-Modul weiter. Ein Reboot entlädt sie nur bei zuvor entfernten Starteinträgen; das Gerät allein zu entfernen reicht nicht. Der BYOVD-Schritt ist daher kein on-demand entladbarer Dienst. `write()` bleibt bis zur separaten Zielprüfung nicht freigegeben.
+
 ## Paketstruktur
 
 ```
@@ -60,7 +67,7 @@ byovd_loader/
 │   ├── cleanup.py         Spuren-Beseitigung
 │   └── winapi.py          ctypes-Bindings
 └── package/
-    ├── DBUtilDrv2.sys     ← du lieferst sie (v2.5 oder v2.7)
+    ├── DBUtilDrv2.sys     ← du lieferst den exakt verifizierten v2.5-Sample
     ├── DBUtilDrv2.inf
     ├── DBUtilDrv2.cat
     └── target/            ← dein unsignierter Treiber landet hier
@@ -72,7 +79,7 @@ byovd_loader/
 :: 1. DBUtilDrv2.sys (+ .inf, .cat) in package\ legen
 ::    erwartete SHA256:
 ::      v2.5: 2e6b339597a89e875f175023ed952aaac64e9d20d457bbc07acf1586e7fe2df8
-::      v2.7: 71fe5af0f1564dc187eea8d59c0fbc897712afa07d18316d2080330ba17cf009
+::    v2.7 wird vom Installer mangels validiertem INF nicht angenommen.
 
 :: 2. eigenen Treiber laden (aus raised Shell, kein Testmode nötig):
 python loader.py load package\target\meintreiber.sys ^
@@ -107,10 +114,10 @@ und bricht ab, wenn die Datei unbekannt ist — kein blindes Laden.
 
 Zusätzlich sind die klassischen Detectables von vornherein minimiert:
 
-* DBUtilDrv2 wird über `UpdateDriverForPlugAndPlayDevices` **temporär als
-  Root-Gerät** installiert und direkt danach via `SetupDiRemoveDevice`
-  wieder entfernt (gleiche Technik wie dellicious) — kein dauerhafter
-  Dienst, kein dauerhafter DriverStore-Eintrag.
+* DBUtilDrv2 wird über `UpdateDriverForPlugAndPlayDevices` als Root-Gerät installiert
+  und anschließend via `SetupDiRemoveDevice` entfernt. Sein Modul unterstützt keinen
+  Stop-Control und bleibt bis zum Reboot geladen; SetupAPI-/DriverStore-Aufräumarbeiten
+  ersetzen diesen Unload nicht.
 * Der Exploit-Treiber ist **WHQL-signiert** und lädt damit auch unter
   HVCI ohne jede Systemänderung; nach dem Load wird `g_CiOptions`
   wiederhergestellt, sodass das System im Normalzustand verbleibt.

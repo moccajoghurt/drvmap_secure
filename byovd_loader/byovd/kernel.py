@@ -8,6 +8,7 @@ from typing import Optional
 
 from . import winapi
 from .dbutil import DBUtil, DBUtilError
+from .pe_image import ExecutableImage
 
 
 class KernelRWError(RuntimeError):
@@ -52,7 +53,7 @@ class KernelRW:
         got = ctypes.c_ulong(0)
         if not psapi.EnumDeviceDrivers(arr, needed.value, ctypes.byref(got)):
             return None
-        return arr[0]  # entry 0 == ntoskrnl
+        return arr[0]
 
     @staticmethod
     def _ntoskrnl_base_via_ntqsi() -> int:
@@ -88,66 +89,8 @@ class KernelRW:
         return base
 
     def export_offset(self, name: str) -> int:
-        """Offset of an exported symbol inside ntoskrnl (file image offsets)."""
-        import struct
         path = os.path.join(os.environ["SystemRoot"], "System32", "ntoskrnl.exe")
-        data = open(path, "rb").read()
-        pe = struct.unpack_from("<I", data, 0x3C)[0]
-        opt = pe + 0x18
-        magic = struct.unpack_from("<H", data, opt)[0]
-        if magic == 0x20B:  # PE32+
-                sections = opt + 0x70 + struct.unpack_from("<I", data, opt + 0x6C)[0]
-        else:
-            sections = opt + 0x60 + struct.unpack_from("<I", data, opt + 0x5C)[0]
-        num_sections = struct.unpack_from("<H", data, pe + 6)[0]
-        sec_hdr = sections
-        sections_list = []
-        for i in range(num_sections):
-            off = sec_hdr + i * 40
-            name_bytes = data[off:off + 8].rstrip(b"\x00").decode()
-            vsize, va = struct.unpack_from("<II", data, off + 8)
-            sections_list.append((name_bytes, va, vsize))
-        export_rva = struct.unpack_from("<I", data, opt + (0x70 if magic == 0x20B else 0x60) + 0x18)[0] \
-            if magic != 0x20B else \
-            struct.unpack_from("<I", data, opt + 0x88)[0]
-        # above is fragile; simpler: use DataDirectory[0]
-        dd_idx = opt + 0x70 + 0x18 if magic == 0x20B else opt + 0x60 + 0x18
-        export_rva = struct.unpack_from("<I", data, dd_idx)[0]
-        export_size = struct.unpack_from("<I", data, dd_idx + 4)[0]
-
-        def rva_to_off(rva: int) -> int:
-            for _, va, vsize in sections_list:
-                if va <= rva < va + vsize:
-                    return rva - va + va  # file offset == RVA for simplicity fallback
-            return rva
-
-        # Proper section mapping (RVA -> file offset)
-        def rva2off(rva: int) -> int:
-            for i in range(num_sections):
-                off = sec_hdr + i * 40
-                vsize, va, rsize, roff = struct.unpack_from("<IIII", data, off + 8)
-                if va <= rva < va + max(vsize, rsize):
-                    return rva - va + roff
-            raise KernelRWError(f"RVA {rva:#x} not in any section")
-
-        eo = rva2off(export_rva)
-        num_funcs = struct.unpack_from("<I", data, eo + 0x18)[0]
-        num_names = struct.unpack_from("<I", data, eo + 0x1C)[0]
-        addr_funcs_rva = struct.unpack_from("<I", data, eo + 0x1C + 4)[0]
-        addr_names_rva = struct.unpack_from("<I", data, eo + 0x20 + 4)[0]
-        addr_ords_rva = struct.unpack_from("<I", data, eo + 0x24 + 4)[0]
-        names_off = rva2off(addr_names_rva)
-        funcs_off = rva2off(addr_funcs_rva)
-        ords_off = rva2off(addr_ords_rva)
-        for i in range(num_names):
-            n_rva = struct.unpack_from("<I", data, names_off + i * 4)[0]
-            n_off = rva2off(n_rva)
-            end = data.index(b"\x00", n_off)
-            if data[n_off:end].decode() == name:
-                ord_idx = struct.unpack_from("<H", data, ords_off + i * 2)[0]
-                f_rva = struct.unpack_from("<I", data, funcs_off + ord_idx * 4)[0]
-                return f_rva
-        raise KernelRWError(f"export {name} not found in ntoskrnl")
+        return ExecutableImage(path).export_offset(name)
 
     def ps_initial_system_process(self) -> int:
         """Kernel address of the System (PID 4) EPROCESS."""
